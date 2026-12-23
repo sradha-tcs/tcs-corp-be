@@ -2,10 +2,15 @@ kind: "EdgeFunctions"
 version: "1"
 data:
   functions:
-    - name: my-edge-function
-  # Uncomment to enable secrets
-  # secrets:
-  #   - key: API_TOKEN
-  #     value: ${{ API_TOKEN_SECRET }}
-  # Uncomment to enable a KV store
-  # kvs: true
+    # TCS.com edge-side rendering (src/index.js, src/ssr/): the dynamic blocks' content in the initial HTML
+    - name: tcs-ssr
+      origins:
+        # the Edge Delivery origin of the site (pages, query index, sheets, fragments)
+        - name: eds
+          domain: main--tcs-corp--sradha-tcs.aem.live
+  configs:
+    # the origin the function renders from (no secret) and the cache time of the index and sheets
+    - key: EDS_ORIGIN
+      value: "https://main--tcs-corp--sradha-tcs.aem.live"
+    - key: DATA_TTL
+      value: "300"
