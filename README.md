@@ -1,4 +1,100 @@
-# aem-edge-functions-boilerplate
+# tcs-corp-be: TCS.com edge-side rendering (AEM Edge Functions)
+
+This repository holds the backend of the TCS.com site: an AEM Edge Function (Fastly Compute, JavaScript) that puts the content of the dynamic blocks into the **initial HTML** of each page. Browsers, search engines and AI crawlers then get that content without running JavaScript. The frontend (Edge Delivery blocks, styles, models) is in [sradha-tcs/tcs-corp](https://github.com/sradha-tcs/tcs-corp).
+
+## How it works
+
+```
+Page request (site domain)
+  -> Adobe Managed CDN: config/cdn.yaml routes page paths to the edge function tcs-ssr
+  -> tcs-ssr (src/index.js): fetches the page from the Edge Delivery origin (EDS_ORIGIN)
+  -> src/ssr/compose.js: reads the blocks in the delivered HTML and loads their data from the same
+     origin (query index, sheets, fragments; cached at the edge for DATA_TTL seconds)
+  -> server-rendered HTML added inside <div data-ssr="…"> (and the article JSON-LD in the head)
+  -> initial HTML response (the origin's status and cache headers, plus x-ssr)
+  -> browser: scripts/scripts.js removes every [data-ssr] before it decorates the page, so visitors with
+     JavaScript see exactly the client-rendered blocks; crawlers and visitors without JavaScript keep it
+```
+
+### What is rendered on the server
+
+| Content | Source | Server-side HTML |
+|---|---|---|
+| List (`blocks/list`): child pages, tagged pages, fixed pages | Query index of the page's root | A heading and a list of card links (title, description, date, image), with the List's order and limit |
+| Filter List (`blocks/filter-list`) | Query index | One page of cards (Cards per page), latest first, with crawlable page links `?page=N` (`rel=prev/next`) |
+| Configurable Media Contacts (`blocks/conf-med-cont`) | `data/conf-med-cont/` sheets | The regions with their contacts as each region's action shows them |
+| Fragment (`blocks/fragment`) | The fragment page's `.plain.html` | The fragment's content |
+| Page header of article, blog and press release pages | Page metadata, Authors sheet | The H1, description, date and author the template builds in the browser |
+| Article / BlogPosting / NewsArticle JSON-LD | Page metadata | `<script type="application/ld+json" data-structured-data="article">`, reused by the browser |
+| Header menu and footer links | The nav / footer fragment; the TCS Header's menu from the query index | `<nav>` lists of links in `<header>` / `<footer>` |
+| Title, description, keywords, Open Graph, X, canonical | Page metadata (meta-title, meta-description, og-*, twitter-*, canonical-url, keyword-action) | The head tags the browser's `decorators/seo-decorator.js` sets, already in the HTML |
+
+A block whose data can't be loaded is left as delivered (fail open), and the page always renders. A page that is already composed isn't composed again.
+
+### API contract
+
+- **Requests:** `GET` / `HEAD` of page paths (no file extension, or `.html`; not `/content/…`). Other methods and files pass through to the origin unchanged.
+- **Response:** the origin's status and headers (cache headers included, `content-length` removed), with:
+  - `x-ssr: rendered: <parts>` when content was added (e.g. `rendered: list, header, footer`), or `none`;
+  - `x-ssr-errors: <n>` when a data source failed (that part is skipped);
+  - `x-ssr: error` when composition failed (the original HTML is returned).
+- **Query:** `?page=N` renders page N of the Filter List cards. It is part of the CDN cache key.
+- **Health:** `GET /ssr-health` returns `ok`, not cached.
+- **Markup contract with the frontend:** each server-rendered part is a `<div data-ssr="<block>">`. The frontend removes every `[data-ssr]` before decoration (`scripts/scripts.js` `loadEager`). The JSON-LD carries `data-structured-data="article"`, so `decorators/structured-data-decorator.js` doesn't add a second one.
+
+### Configuration
+
+| Setting | Where | Value |
+|---|---|---|
+| Function | `config/edgeFunctions.yaml` | `tcs-ssr`, origin `eds` = the Edge Delivery host |
+| `EDS_ORIGIN` | config store | The origin URL (default `https://main--tcs-corp--sradha-tcs.aem.live`) |
+| `DATA_TTL` | config store | Edge cache time of the index, sheets and fragments, in seconds (300) |
+| Routing | `config/cdn.yaml` | Page paths to `edgefunction-tcs-ssr`; files and `/content/` to the origin |
+
+No secret is used. The function only reads published, public data.
+
+### Security
+
+- Every value from the index and the sheets is HTML-escaped.
+- Only http(s), mailto, tel and path links are written; `javascript:` and `data:` are dropped.
+- JSON-LD escapes `<`.
+- Scripts are removed from fragment content.
+- The function reads only the configured origin.
+
+### Development, tests and local run
+
+```bash
+npm install
+npm test                      # unit and composition tests (mocha) on real pages and data in test/fixtures/site
+npm run capture:fixtures      # refresh the fixtures from the published site
+npm run build:wasm            # compile with the Fastly JS runtime (bin/main.wasm)
+npm run serve:local           # run it at http://127.0.0.1:7676 (Fastly CLI), against EDS_ORIGIN
+# end to end, with and without JavaScript, with screenshots (Playwright):
+SSR=http://127.0.0.1:7676 DIRECT=https://main--tcs-corp--sradha-tcs.aem.live PLAYWRIGHT_CORE=<playwright-core> \
+  CHROME=<chromium> node test/e2e/ssr-e2e.mjs <out dir> /design-block-master/en/curated-design-pages/home
+```
+
+### Deployment (Adobe administrator)
+
+1. **Provision Edge Functions** for the site's environment, and confirm that the site domain is served through the Adobe Managed CDN with a config pipeline. Edge Delivery sites allow up to 3 functions.
+2. **Deploy the configuration** in `config/` (`edgeFunctions.yaml`, `cdn.yaml`) with the Cloud Manager configuration pipeline, or `aio aem:rde:install -t env-config ./config` on an RDE.
+3. **Build and deploy the function:**
+   - `aio aem edge-functions setup` (once);
+   - `npm run build`;
+   - `aio aem edge-functions deploy tcs-ssr`.
+4. **Check the result:**
+   - `curl -sI https://<site domain>/ssr-health` returns 200;
+   - `curl -s https://<site domain>/<page> | grep 'data-ssr='`;
+   - `aio aem edge-functions tail-logs tcs-ssr`.
+5. **Deploy the frontend first.** The frontend change in sradha-tcs/tcs-corp (removing `[data-ssr]` before decoration) must be live before the route is enabled. Otherwise visitors see the server-rendered lists above the decorated blocks.
+
+### Rollback
+
+Remove the `route-pages-to-tcs-ssr` rule from `config/cdn.yaml` and run the config pipeline. Pages are served by the origin as before. The frontend change is harmless without the function, because there is no `[data-ssr]` to remove.
+
+---
+
+# Boilerplate reference (AEM Edge Functions)
 
 ## Introduction
 

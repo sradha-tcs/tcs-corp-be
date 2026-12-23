@@ -15,13 +15,25 @@ data:
             value: { reqProperty: clientIp }
   originSelectors:
     rules:
+      # TCS.com pages (paths without a file extension, or .html) are rendered by the edge function,
+      # which fetches them from the Edge Delivery origin; files (scripts, styles, images, JSON) and
+      # /content (author paths) go to the origin as before. The page response keeps the origin's
+      # cache headers; ?page=N (Filter List pages) is part of the cache key.
+      - name: route-pages-to-tcs-ssr
+        when:
+          allOf:
+            - { reqProperty: path, matches: "^/([^.]*|.*\\.html)$" }
+            - { reqProperty: path, doesNotMatch: "^/content/" }
+        action:
+          type: selectAemOrigin
+          originName: edgefunction-tcs-ssr
       - name: route-weather-to-edge-function
         when: { reqProperty: path, equals: "/weather" }
         action:
           type: selectAemOrigin
-          originName: edgefunction-my-edge-function
+          originName: edgefunction-tcs-ssr
       - name: route-hello-world-to-edge-function
         when: { reqProperty: path, equals: "/hello-world" }
         action:
           type: selectAemOrigin
-          originName: edgefunction-my-edge-function
+          originName: edgefunction-tcs-ssr
